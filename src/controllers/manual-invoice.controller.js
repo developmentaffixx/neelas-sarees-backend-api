@@ -293,6 +293,56 @@ const createManualInvoice = async (req, res) => {
       ]
     );
 
+    // Offline sale stock deduction: decrease uploaded saree count for items sold via manual invoice
+    try {
+      const parsedItemsList = Array.isArray(items) ? items : (typeof items === 'string' ? JSON.parse(items) : []);
+      for (const it of parsedItemsList) {
+        const qtyDeduct = Math.max(1, parseInt(it.qty, 10) || 1);
+        let targetId = it.productId;
+
+        // If productId is not explicitly sent, match by SKU or exact product name
+        if (!targetId && (it.code || it.description)) {
+          const [found] = await pool.query(
+            'SELECT id FROM products WHERE (sku = ? AND sku != "") OR name = ? LIMIT 1',
+            [it.code || '', it.description || '']
+          );
+          if (found && found.length > 0) {
+            targetId = found[0].id;
+          }
+        }
+
+        if (targetId) {
+          const [prodRows] = await pool.query('SELECT id, stock, name FROM products WHERE id = ?', [targetId]);
+          if (prodRows && prodRows.length > 0) {
+            const prevStock = Number(prodRows[0].stock) || 0;
+            const newStock = Math.max(0, prevStock - qtyDeduct);
+            await pool.query('UPDATE products SET stock = ?, updatedAt = NOW() WHERE id = ?', [newStock, targetId]);
+
+            // Insert into stock_adjustments if the table exists
+            try {
+              await pool.query(
+                `INSERT INTO stock_adjustments (id, productId, type, quantity, previousStock, newStock, reason, adjustedBy)
+                 VALUES (?, ?, 'REMOVE', ?, ?, ?, ?, ?)`,
+                [
+                  cuid('adj_'),
+                  targetId,
+                  qtyDeduct,
+                  prevStock,
+                  newStock,
+                  `Offline Sale (Manual Invoice #${invoiceNumber.trim()})`,
+                  req.user?.id || 'admin'
+                ]
+              );
+            } catch (adjErr) {
+              // Ignore if stock_adjustments table is not present
+            }
+          }
+        }
+      }
+    } catch (stockDeductErr) {
+      console.warn('Could not auto-deduct offline sale stock:', stockDeductErr.message);
+    }
+
     res.status(201).json({
       success: true,
       message: emailSent

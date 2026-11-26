@@ -39,6 +39,9 @@ const allowedOrigins = [
   process.env.FRONTEND_URL,
   'http://localhost:3000',
   'http://localhost:5173',
+  'http://192.168.0.186:5173',
+  'http://192.168.0.186:3000',
+  'http://192.168.0.186:5000',
   'https://neelassarees.com',
   'https://www.neelassarees.com',
   'https://poc.affixxmedia.com',
@@ -66,8 +69,8 @@ const corsOptions = {
 app.use(cors(corsOptions));
 app.options(/(.*)/, cors(corsOptions));
 app.use(morgan('dev'));
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true }));
+app.use(express.json({ limit: '100mb' }));
+app.use(express.urlencoded({ extended: true, limit: '100mb' }));
 app.use(cookieParser());
 
 // Routes
@@ -112,8 +115,8 @@ app.use((err, _req, res, _next) => {
   });
 });
 
-app.listen(PORT, () => {
-  console.log(`Server running on http://localhost:${PORT}`);
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`Server running on http://localhost:${PORT} and http://192.168.0.186:${PORT}`);
 });
 
 module.exports = app;

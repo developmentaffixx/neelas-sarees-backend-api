@@ -10,7 +10,8 @@ cloudinary.config({
 });
 
 const storage = multer.memoryStorage();
-const upload = multer({ storage, limits: { fileSize: 5 * 1024 * 1024 } });
+// Completely unrestricted — no file size limit on uploads
+const upload = multer({ storage });
 
 const router = Router();
 

@@ -170,8 +170,15 @@ const getProducts = async (req, res) => {
     if (minPrice) { conditions.push('p.price >= ?'); params.push(Number(minPrice)); }
     if (maxPrice) { conditions.push('p.price <= ?'); params.push(Number(maxPrice)); }
     if (search) {
-      conditions.push('(p.name LIKE ? OR p.description LIKE ? OR p.sku LIKE ?)');
-      params.push(`%${search}%`, `%${search}%`, `%${search}%`);
+      conditions.push(`(
+        p.name LIKE ? 
+        OR p.color LIKE ? 
+        OR EXISTS (SELECT 1 FROM product_color_variants v WHERE v.productId = p.id AND v.colorName LIKE ?)
+        OR p.fabric LIKE ? 
+        OR p.description LIKE ? 
+        OR p.sku LIKE ?
+      )`);
+      params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
     }
 
     const allowedSort = { createdAt: 'p.createdAt', price: 'p.price', name: 'p.name', stock: 'p.stock' };

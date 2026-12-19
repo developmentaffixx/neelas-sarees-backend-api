@@ -17,6 +17,13 @@ const router = Router();
 
 router.post('/', authenticate, authorizeAdmin, upload.array('images', 10), async (req, res) => {
   try {
+    if (!process.env.CLOUDINARY_CLOUD_NAME || !process.env.CLOUDINARY_API_KEY || !process.env.CLOUDINARY_API_SECRET) {
+      return res.status(500).json({
+        success: false,
+        message: 'Cloudinary environment variables are not configured on the server',
+      });
+    }
+
     const files = req.files;
     if (!files || files.length === 0) {
       return res.status(400).json({ success: false, message: 'No files uploaded' });
@@ -33,7 +40,9 @@ router.post('/', authenticate, authorizeAdmin, upload.array('images', 10), async
     );
     res.json({ success: true, data: uploads });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Upload failed', error: String(error) });
+    console.error('Upload error:', error);
+    const errMsg = error?.message || (typeof error === 'object' ? JSON.stringify(error) : String(error));
+    res.status(500).json({ success: false, message: 'Upload failed', error: errMsg });
   }
 });
 

@@ -115,7 +115,11 @@ app.use((err, _req, res, _next) => {
   });
 });
 
-app.listen(PORT, '0.0.0.0', () => {
+app.listen(PORT, '0.0.0.0', (err) => {
+  if (err) {
+    console.error(`[Server] Failed to start on port ${PORT}: ${err.code === 'EADDRINUSE' ? 'port already in use. Stop the other process or change PORT in .env' : err.message}`);
+    process.exit(1);
+  }
   console.log(`Server running on http://localhost:${PORT} and http://192.168.0.186:${PORT}`);
 });
 

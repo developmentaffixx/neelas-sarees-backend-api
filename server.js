@@ -5,6 +5,8 @@ const cors = require('cors');
 const helmet = require('helmet');
 const morgan = require('morgan');
 const cookieParser = require('cookie-parser');
+const rateLimit = require('express-rate-limit');
+const { runMigrations } = require('./src/lib/migrate');
 
 const authRoutes = require('./src/routes/auth.routes');
 const productRoutes = require('./src/routes/product.routes');
@@ -30,6 +32,11 @@ const sitemapRoutes = require('./src/routes/sitemap.routes');
 const app = express();
 const PORT = process.env.PORT || 5000;
 
+// Behind Nginx/Cloudflare, set TRUST_PROXY=1 so req.ip, req.protocol and rate limits use the real client
+if (process.env.TRUST_PROXY) {
+  app.set('trust proxy', Number(process.env.TRUST_PROXY) || process.env.TRUST_PROXY);
+}
+
 // Security & middleware
 app.use(helmet({
   crossOriginResourcePolicy: { policy: 'cross-origin' },
@@ -47,31 +54,50 @@ const allowedOrigins = [
   'https://poc.affixxmedia.com',
 ].filter(Boolean);
 
+const isProd = process.env.NODE_ENV === 'production';
+const TRUSTED_SUFFIXES = ['.neelassarees.com', '.affixxmedia.com'];
+// localhost and private-LAN origins (phones/other laptops on the same Wi-Fi) are only allowed outside production
+const DEV_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$/;
+
+function isAllowedOrigin(origin) {
+  if (allowedOrigins.includes(origin)) return true;
+  try {
+    const { protocol, hostname } = new URL(origin);
+    if (protocol === 'https:' && TRUSTED_SUFFIXES.some((s) => hostname.endsWith(s))) return true;
+  } catch {
+    return false;
+  }
+  return !isProd && DEV_ORIGIN.test(origin);
+}
+
 const corsOptions = {
   origin: (origin, callback) => {
-    // Allow server-to-server or tools with no origin header
+    // Same-origin / server-to-server / curl requests carry no Origin header
     if (!origin) return callback(null, true);
-    // Allow any matching origin or subdomains
-    if (allowedOrigins.some(allowed => origin === allowed || origin.startsWith(allowed) || allowed.startsWith(origin))) {
-      return callback(null, true);
-    }
-    // Allow affixxmedia subdomains
-    if (origin.endsWith('.affixxmedia.com') || origin.endsWith('.neelassarees.com')) {
-      return callback(null, true);
-    }
-    return callback(null, true);
+    if (isAllowedOrigin(origin)) return callback(null, true);
+    return callback(null, false); // browser blocks it; no 500 error
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept'],
 };
-
 app.use(cors(corsOptions));
 app.options(/(.*)/, cors(corsOptions));
 app.use(morgan('dev'));
-app.use(express.json({ limit: '100mb' }));
-app.use(express.urlencoded({ extended: true, limit: '100mb' }));
+app.use(express.json({ limit: '2mb' }));
+app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 app.use(cookieParser());
+
+// Global API rate limit (auth routes have their own stricter limits)
+app.use('/api', rateLimit({ windowMs: 60 * 1000, max: Number(process.env.API_RATE_LIMIT) || 300, standardHeaders: true, legacyHeaders: false, message: { success: false, message: 'Too many requests. Please slow down.' } }));
+
+// Short shared cache for public catalogue reads (browsers + CDN); never for authenticated requests
+app.use(['/api/products', '/api/categories', '/api/testimonials'], (req, res, next) => {
+  if (req.method === 'GET' && !req.headers.authorization && !req.cookies?.accessToken) {
+    res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+  }
+  next();
+});
 
 // Routes
 app.use('/api/auth', authRoutes);
@@ -108,19 +134,26 @@ app.use((_req, res) => {
 
 // Error handler
 app.use((err, _req, res, _next) => {
-  console.error('Unhandled server error:', err);
-  res.status(err.status || 500).json({
+  const status = err.status || 500;
+  if (status >= 500) console.error('Unhandled server error:', err);
+  res.status(status).json({
     success: false,
-    message: err.message || 'Internal Server Error'
+    // Don't leak internals (SQL, stack hints) on 5xx in production
+    message: status >= 500 && isProd ? 'Internal Server Error' : err.message || 'Internal Server Error',
   });
 });
 
-app.listen(PORT, '0.0.0.0', (err) => {
-  if (err) {
-    console.error(`[Server] Failed to start on port ${PORT}: ${err.code === 'EADDRINUSE' ? 'port already in use. Stop the other process or change PORT in .env' : err.message}`);
-    process.exit(1);
-  }
-  console.log(`Server running on http://localhost:${PORT} and http://192.168.0.186:${PORT}`);
-});
+// Bring the schema up to date first, then accept traffic
+runMigrations()
+  .catch((e) => console.error('[Migrations] crashed:', e))
+  .finally(() => {
+    app.listen(PORT, '0.0.0.0', (err) => {
+      if (err) {
+        console.error(`[Server] Failed to start on port ${PORT}: ${err.code === 'EADDRINUSE' ? 'port already in use. Stop the other process or change PORT in .env' : err.message}`);
+        process.exit(1);
+      }
+      console.log(`Server running on http://localhost:${PORT} and http://192.168.0.186:${PORT}`);
+    });
+  });
 
 module.exports = app;

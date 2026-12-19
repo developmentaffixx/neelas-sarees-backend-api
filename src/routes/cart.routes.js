@@ -65,6 +65,9 @@ router.post('/', authenticate, async (req, res) => {
   try {
     const { productId, quantity = 1, variantId = null } = req.body;
     const userId = req.user.id;
+    if (typeof productId !== 'string' || !Number.isInteger(quantity) || quantity < 1 || quantity > 20) {
+      return res.status(400).json({ success: false, message: 'productId and a whole-number quantity (1-20) are required' });
+    }
     const [existing] = await pool.query(
       'SELECT id, quantity FROM cart_items WHERE userId = ? AND productId = ? AND (variantId <=> ?)',
       [userId, productId, variantId]
@@ -107,6 +110,9 @@ router.post('/', authenticate, async (req, res) => {
 router.patch('/:productId', authenticate, async (req, res) => {
   try {
     const { quantity, variantId = null } = req.body;
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 20) {
+      return res.status(400).json({ success: false, message: 'Quantity must be a whole number between 1 and 20' });
+    }
     await pool.query(
       'UPDATE cart_items SET quantity = ? WHERE userId = ? AND productId = ? AND (variantId <=> ?)',
       [quantity, req.user.id, req.params.productId, variantId]

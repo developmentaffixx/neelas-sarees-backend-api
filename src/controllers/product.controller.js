@@ -3,11 +3,7 @@ const { cuid } = require('../lib/cuid');
 const { getNextNumericId } = require('../lib/nextId');
 const { serializeError } = require('../lib/errorHandler');
 
-// Non-blocking drop of products_sku_key so multiple color sarees can share the common design SKU
-pool.query('ALTER TABLE products DROP INDEX products_sku_key').catch(() => {});
 
-// Non-blocking add of deletedAt column for soft-delete (hides from all lists, keeps order history intact)
-pool.query('ALTER TABLE products ADD COLUMN deletedAt DATETIME NULL DEFAULT NULL').catch(() => {});
 
 function safeParseJSON(value, fallback = []) {
   if (!value) return fallback;
@@ -113,7 +109,10 @@ const getProducts = async (req, res) => {
     const { page = '1', limit = '12', category, fabric, occasion, minPrice, maxPrice,
       sort = 'createdAt', order = 'desc', search, featured, includeInactive } = req.query;
 
-    const offset = (Number(page) - 1) * Number(limit);
+    // Clamp paging input: limit=100000 or page=-5 must not reach the database as-is
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 12));
+    const offset = (pageNum - 1) * limitNum;
     const conditions = [];
     const params = [];
 
@@ -190,7 +189,7 @@ const getProducts = async (req, res) => {
       `SELECT p.*, c.id as cat_id, c.name as cat_name, c.slug as cat_slug, c.type as cat_type, c.sku as cat_sku, c.description as cat_description, c.careInstructions as cat_careInstructions
        FROM products p LEFT JOIN categories c ON p.categoryId = c.id
        WHERE ${whereClause} ORDER BY ${sortCol} ${sortDir} LIMIT ? OFFSET ?`,
-      [...params, Number(limit), offset]
+      [...params, limitNum, offset]
     );
     const [countRows] = await pool.query(
       `SELECT COUNT(*) as total FROM products p LEFT JOIN categories c ON p.categoryId = c.id WHERE ${whereClause}`,
@@ -204,7 +203,7 @@ const getProducts = async (req, res) => {
     res.json({
       success: true,
       data: rows.map(r => parseProduct(r, variantsMap[r.id] || [])),
-      pagination: { total: countRows[0].total, page: Number(page), limit: Number(limit), pages: Math.ceil(countRows[0].total / Number(limit)) },
+      pagination: { total: countRows[0].total, page: pageNum, limit: limitNum, pages: Math.ceil(countRows[0].total / limitNum) },
     });
   } catch (error) {
     res.status(500).json({ success: false, message: 'Server error', error: serializeError(error) });

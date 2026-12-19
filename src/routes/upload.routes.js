@@ -10,12 +10,33 @@ cloudinary.config({
 });
 
 const storage = multer.memoryStorage();
-// Completely unrestricted — no file size limit on uploads
-const upload = multer({ storage });
+// Images only, generous 25 MB cap (the admin UI already compresses before upload)
+const upload = multer({
+  storage,
+  limits: { fileSize: 25 * 1024 * 1024, files: 10 },
+  fileFilter: (_req, file, cb) => {
+    if (/^image\/(jpeg|png|webp|gif|avif)$/.test(file.mimetype)) return cb(null, true);
+    const err = new Error('Only JPEG, PNG, WebP, GIF or AVIF images are allowed');
+    err.status = 400;
+    cb(err);
+  },
+});
 
 const router = Router();
 
-router.post('/', authenticate, authorizeAdmin, upload.array('images', 10), async (req, res) => {
+// Turn multer errors (wrong type, too large) into clean 4xx JSON instead of a generic 500
+const handleUpload = (req, res, next) => {
+  upload.array('images', 10)(req, res, (err) => {
+    if (!err) return next();
+    const tooBig = err.code === 'LIMIT_FILE_SIZE';
+    res.status(tooBig ? 413 : err.status || 400).json({
+      success: false,
+      message: tooBig ? 'Each image must be under 25 MB' : err.message || 'Upload failed',
+    });
+  });
+};
+
+router.post('/', authenticate, authorizeAdmin, handleUpload, async (req, res) => {
   try {
     if (!process.env.CLOUDINARY_CLOUD_NAME || !process.env.CLOUDINARY_API_KEY || !process.env.CLOUDINARY_API_SECRET) {
       return res.status(500).json({

@@ -13,13 +13,14 @@ const authenticate = async (req, res, next) => {
     }
 
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    const [rows] = await pool.query('SELECT id FROM users WHERE id = ?', [decoded.id]);
+    const [rows] = await pool.query('SELECT id, role FROM users WHERE id = ?', [decoded.id]);
     if (rows.length === 0) {
       res.status(401).json({ success: false, message: 'User not found' });
       return;
     }
 
-    req.user = { id: decoded.id, role: decoded.role };
+    // Use the live DB role, not the one baked into the token, so demoted admins lose access immediately
+    req.user = { id: rows[0].id, role: rows[0].role };
     next();
   } catch {
     res.status(401).json({ success: false, message: 'Invalid or expired token' });

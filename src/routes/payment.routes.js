@@ -1,7 +1,7 @@
 const { Router } = require('express');
 const crypto = require('crypto');
 const pool = require('../lib/db');
-const { authenticate, optionalAuthenticate } = require('../middleware/auth.middleware');
+const { authenticate, authorizeAdmin, optionalAuthenticate } = require('../middleware/auth.middleware');
 const { getRazorpayInstance } = require('../lib/razorpay');
 
 const router = Router();
@@ -9,7 +9,9 @@ const router = Router();
 router.post('/create-order', optionalAuthenticate, async (req, res) => {
   try {
     const { amount } = req.body;
-    if (!amount || amount <= 0) return res.status(400).json({ success: false, message: 'Invalid amount' });
+    const numericAmount = Number(amount);
+    // Sanity bounds only: the order controller re-checks the paid amount against the server-computed total
+    if (!Number.isFinite(numericAmount) || numericAmount < 1 || numericAmount > 500000) return res.status(400).json({ success: false, message: 'Invalid amount' });
 
     const razorpay = getRazorpayInstance();
     if (!razorpay) {
@@ -22,7 +24,7 @@ router.post('/create-order', optionalAuthenticate, async (req, res) => {
     const userTag = req.user ? req.user.id.slice(-6) : 'guest';
     const receipt = `rcpt_${Date.now()}_${userTag}`.slice(0, 40);
     const order = await razorpay.orders.create({
-      amount: Math.round(amount * 100),
+      amount: Math.round(numericAmount * 100),
       currency: 'INR',
       receipt,
       notes: { userId: req.user ? req.user.id : 'guest' },
@@ -64,22 +66,17 @@ router.post('/verify', optionalAuthenticate, async (req, res) => {
       .update(`${razorpay_order_id}|${razorpay_payment_id}`)
       .digest('hex');
 
-    if (expectedSignature !== razorpay_signature) {
+    const sigOk = expectedSignature.length === String(razorpay_signature).length && crypto.timingSafeEqual(Buffer.from(expectedSignature), Buffer.from(String(razorpay_signature)));
+    if (!sigOk) {
       return res.status(400).json({ success: false, message: 'Payment verification failed' });
     }
 
     if (orderId) {
-      if (req.user) {
-        await pool.query(
-          "UPDATE orders SET paymentStatus = 'PAID', razorpayPaymentId = ?, razorpayOrderId = ?, status = 'CONFIRMED', updatedAt = NOW() WHERE id = ? AND userId = ?",
-          [razorpay_payment_id, razorpay_order_id, orderId, req.user.id]
-        );
-      } else {
-        await pool.query(
-          "UPDATE orders SET paymentStatus = 'PAID', razorpayPaymentId = ?, razorpayOrderId = ?, status = 'CONFIRMED', updatedAt = NOW() WHERE id = ?",
-          [razorpay_payment_id, razorpay_order_id, orderId]
-        );
-      }
+      // A valid signature proves a payment for *that Razorpay order* only. Never let it mark an arbitrary order as paid.
+      await pool.query(
+        "UPDATE orders SET paymentStatus = 'PAID', razorpayPaymentId = ?, status = 'CONFIRMED', updatedAt = NOW() WHERE id = ? AND razorpayOrderId = ? AND paymentStatus <> 'PAID'",
+        [razorpay_payment_id, orderId, razorpay_order_id]
+      );
     }
     res.json({
       success: true,
@@ -99,6 +96,11 @@ router.post('/verify', optionalAuthenticate, async (req, res) => {
 
 router.get('/:paymentId', authenticate, async (req, res) => {
   try {
+    const isAdmin = req.user.role === 'ADMIN' || req.user.role === 'SUPER_ADMIN';
+    if (!isAdmin) {
+      const [own] = await pool.query('SELECT id FROM orders WHERE razorpayPaymentId = ? AND userId = ? LIMIT 1', [req.params.paymentId, req.user.id]);
+      if (own.length === 0) return res.status(404).json({ success: false, message: 'Payment not found' });
+    }
     const razorpay = getRazorpayInstance();
     if (!razorpay) return res.status(503).json({ success: false, message: 'Razorpay not configured' });
     const payment = await razorpay.payments.fetch(req.params.paymentId);

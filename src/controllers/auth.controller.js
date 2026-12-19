@@ -39,9 +39,10 @@ const cookieOptions = {
 
 const register = async (req, res) => {
   try {
-    const { name, email, password, phone } = req.body;
+    const { name, email: rawEmail, password, phone } = req.body;
+    const email = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : rawEmail;
 
-    if (!name || !email || !password) {
+    if (!name || !email || !password || typeof password !== 'string') {
       return res.status(400).json({ success: false, message: 'Name, email, and password are required' });
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
@@ -83,9 +84,10 @@ const register = async (req, res) => {
 
 const login = async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const { email: rawEmail, password } = req.body;
+    const email = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : rawEmail;
 
-    if (!email || !password) {
+    if (!email || !password || typeof password !== 'string') {
       return res.status(400).json({ success: false, message: 'Email and password are required' });
     }
 

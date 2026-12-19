@@ -2,7 +2,7 @@ const crypto = require('crypto');
 const pool = require('../lib/db');
 const { serializeError } = require('../lib/errorHandler');
 const { cuid } = require('../lib/cuid');
-const { autoRefundPayment } = require('../lib/razorpay');
+const { autoRefundPayment, getRazorpayInstance } = require('../lib/razorpay');
 
 function parseImages(val) {
   if (!val) return [];
@@ -23,8 +23,6 @@ function parseImages(val) {
   return [];
 }
 
-// Ensure sku column exists in order_items
-pool.query("ALTER TABLE `order_items` ADD COLUMN `sku` VARCHAR(100) NULL DEFAULT NULL").catch(() => {});
 
 const orderItemsSelect = `
   SELECT oi.*,
@@ -42,6 +40,7 @@ const orderItemsSelect = `
 
 const createOrder = async (req, res) => {
   const conn = await pool.getConnection();
+  let lockHeld = false;
   try {
     await conn.beginTransaction();
     const { addressId: providedAddressId, shippingAddress, items, couponCode, paymentMethod, razorpayOrderId, razorpayPaymentId, razorpaySignature } = req.body;
@@ -56,6 +55,31 @@ const createOrder = async (req, res) => {
     if (!items || !Array.isArray(items) || items.length === 0) {
       await conn.rollback();
       return res.status(400).json({ success: false, message: 'Order items are required' });
+    }
+    // Quantities come from the client: reject negative/zero/fractional/huge values (they would reduce the total or inflate stock)
+    const MAX_QTY = 20;
+    const invalidItem = items.length > 50 || items.some((it) => !it || typeof it.productId !== 'string' || !Number.isInteger(it.quantity) || it.quantity < 1 || it.quantity > MAX_QTY);
+    if (invalidItem) {
+      await conn.rollback();
+      return res.status(400).json({ success: false, message: 'Invalid items: each needs a productId and a whole-number quantity between 1 and ' + MAX_QTY });
+    }
+
+    // Validate any inline address up front: missing fields otherwise surface as a 500 from the database
+    if (shippingAddress) {
+      const addr = shippingAddress;
+      const bad = ['firstName', 'address', 'city', 'state', 'pincode'].find((k) => typeof addr[k] !== 'string' || !addr[k].trim());
+      if (bad) {
+        await conn.rollback();
+        return res.status(400).json({ success: false, message: `Shipping address is missing "${bad}"` });
+      }
+      if (!/^\d{6}$/.test(addr.pincode.trim())) {
+        await conn.rollback();
+        return res.status(400).json({ success: false, message: 'Enter a valid 6-digit pincode' });
+      }
+      if (addr.email !== undefined && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(addr.email))) {
+        await conn.rollback();
+        return res.status(400).json({ success: false, message: 'Enter a valid email address' });
+      }
     }
 
     // Handle Guest Checkout or create address if shippingAddress is provided
@@ -148,7 +172,7 @@ const createOrder = async (req, res) => {
       const product = rows[0];
       let availableStock = product.stock;
       if (item.variantId) {
-        const [varRows] = await conn.query('SELECT stock FROM product_color_variants WHERE id = ? FOR UPDATE', [item.variantId]);
+        const [varRows] = await conn.query('SELECT stock FROM product_color_variants WHERE id = ? AND productId = ? FOR UPDATE', [item.variantId, item.productId]);
         if (varRows.length > 0 && varRows[0].stock !== null && varRows[0].stock !== undefined) {
           availableStock = varRows[0].stock;
         }
@@ -191,7 +215,13 @@ const createOrder = async (req, res) => {
     const shippingCharge = subtotal - discount >= 999 ? 0 : 99;
     const total = Math.max(0, subtotal - discount + shippingCharge);
 
-    // Generate sequential numeric Database Order ID (1, 2, 3...)
+    // Generate sequential numeric Database Order ID (1, 2, 3...). The advisory lock serialises concurrent checkouts so two orders can't get the same id.
+    const [[lockRow]] = await conn.query("SELECT GET_LOCK('neelas_order_id', 10) AS got");
+    if (!lockRow || Number(lockRow.got) !== 1) {
+      await conn.rollback();
+      return res.status(503).json({ success: false, message: 'Server is busy. Please try again in a moment.' });
+    }
+    lockHeld = true;
     const [maxRow] = await conn.query('SELECT MAX(CAST(id AS UNSIGNED)) as maxId FROM orders WHERE id REGEXP "^[0-9]+$"');
     let nextNum = 1;
     if (maxRow && maxRow[0] && maxRow[0].maxId) {
@@ -204,20 +234,47 @@ const createOrder = async (req, res) => {
 
     let isPaidOnline = false;
     if (paymentMethod === 'ONLINE' || paymentMethod === 'RAZORPAY') {
-      if (razorpayPaymentId && razorpayOrderId && razorpaySignature && process.env.RAZORPAY_KEY_SECRET) {
-        const expectedSignature = crypto
-          .createHmac('sha256', process.env.RAZORPAY_KEY_SECRET)
-          .update(`${razorpayOrderId}|${razorpayPaymentId}`)
-          .digest('hex');
-        if (expectedSignature === razorpaySignature) {
-          isPaidOnline = true;
-        } else {
-          await conn.rollback();
-          return res.status(400).json({ success: false, message: 'Payment verification failed: invalid signature' });
-        }
-      } else if (razorpayPaymentId) {
-        isPaidOnline = true;
+      // An online order is only accepted with a fully verified payment. Unsigned/partial details are rejected.
+      const secret = (process.env.RAZORPAY_KEY_SECRET || '').trim();
+      if (!secret) {
+        await conn.rollback();
+        return res.status(503).json({ success: false, message: 'Online payments are temporarily unavailable' });
       }
+      if (!razorpayPaymentId || !razorpayOrderId || !razorpaySignature) {
+        await conn.rollback();
+        return res.status(400).json({ success: false, message: 'Payment details are required for online orders' });
+      }
+      const expectedSignature = crypto.createHmac('sha256', secret).update(`${razorpayOrderId}|${razorpayPaymentId}`).digest('hex');
+      const sigOk = expectedSignature.length === String(razorpaySignature).length &&
+        crypto.timingSafeEqual(Buffer.from(expectedSignature), Buffer.from(String(razorpaySignature)));
+      if (!sigOk) {
+        await conn.rollback();
+        return res.status(400).json({ success: false, message: 'Payment verification failed: invalid signature' });
+      }
+      // One payment can only pay for one order
+      const [reused] = await conn.query('SELECT id FROM orders WHERE razorpayPaymentId = ? LIMIT 1', [razorpayPaymentId]);
+      if (reused.length > 0) {
+        await conn.rollback();
+        return res.status(409).json({ success: false, message: 'This payment has already been used for an order' });
+      }
+      // The paid amount must cover the server-computed total (the client chooses the amount when creating the Razorpay order)
+      const rzp = getRazorpayInstance();
+      let rzpOrder = null;
+      try {
+        rzpOrder = rzp ? await rzp.orders.fetch(razorpayOrderId) : null;
+      } catch (err) {
+        console.error('Razorpay order fetch failed:', err?.error?.description || err?.message || err);
+      }
+      if (!rzpOrder) {
+        await conn.rollback();
+        return res.status(502).json({ success: false, message: 'Could not confirm the payment amount. Please contact support if you were charged.' });
+      }
+      if (Number(rzpOrder.amount_paid || rzpOrder.amount) < Math.round(total * 100)) {
+        await conn.rollback();
+        await autoRefundPayment(razorpayPaymentId, 'Paid amount is less than order total');
+        return res.status(400).json({ success: false, refunded: true, message: 'The amount paid does not match your order total. Your payment has been refunded.' });
+      }
+      isPaidOnline = true;
     }
 
     const orderStatus = isPaidOnline ? 'CONFIRMED' : 'PENDING';
@@ -274,9 +331,10 @@ const createOrder = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to create order. If your payment was deducted, an automatic refund has been initiated.',
-      error: serializeError(error),
+      ...(process.env.NODE_ENV === 'production' ? {} : { error: serializeError(error) }),
     });
   } finally {
+    if (lockHeld) { try { await conn.query("SELECT RELEASE_LOCK('neelas_order_id')"); } catch { /* connection already closed */ } }
     conn.release();
   }
 };

@@ -47,6 +47,41 @@ async function indexExists(table, index) {
   return rows.length > 0;
 }
 
+/**
+ * Festival sales: admin-managed, time-limited collections. A saree can belong to many festivals
+ * without leaving its category. Collation follows the products table so joins never raise
+ * "Illegal mix of collations".
+ */
+async function ensureFestivalTables() {
+  if (!(await tableExists('products'))) return;
+  const [rows] = await pool.query(
+    'SELECT TABLE_COLLATION AS c FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? LIMIT 1',
+    ['products']
+  );
+  const collation = /^[a-z0-9_]+$/i.test(rows[0]?.c || '') ? rows[0].c : 'utf8mb4_unicode_ci';
+  const charset = collation.split('_')[0];
+  await pool.query(`CREATE TABLE IF NOT EXISTS festival_sales (
+    id VARCHAR(36) NOT NULL,
+    name VARCHAR(120) NOT NULL,
+    slug VARCHAR(140) NOT NULL,
+    tagline VARCHAR(255) NULL DEFAULT NULL,
+    bannerImage TEXT NULL,
+    mobileBannerImage TEXT NULL,
+    isActive TINYINT(1) NOT NULL DEFAULT 0,
+    sortOrder INT NOT NULL DEFAULT 0,
+    createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    UNIQUE KEY festival_sales_slug_key (slug)
+  ) ENGINE=InnoDB DEFAULT CHARSET=${charset} COLLATE=${collation}`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS festival_sale_products (
+    festivalId VARCHAR(36) NOT NULL,
+    productId VARCHAR(36) NOT NULL,
+    addedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (festivalId, productId),
+    KEY festival_sale_products_product_idx (productId)
+  ) ENGINE=InnoDB DEFAULT CHARSET=${charset} COLLATE=${collation}`);
+}
 async function runMigrations() {
   const applied = [];
   const failed = [];
@@ -67,6 +102,11 @@ async function runMigrations() {
     } catch (err) {
       failed.push(`drop index ${table}.${index}: ${err.sqlMessage || err.message}`);
     }
+  }
+  try {
+    await ensureFestivalTables();
+  } catch (err) {
+    failed.push(`festival tables: ${err.sqlMessage || err.message}`);
   }
   if (applied.length) console.log(`[Migrations] applied: ${applied.join(', ')}`);
   if (failed.length) console.error(`[Migrations] FAILED:\n  ${failed.join('\n  ')}`);

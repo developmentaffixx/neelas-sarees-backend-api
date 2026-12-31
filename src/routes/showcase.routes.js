@@ -51,7 +51,6 @@ function readBody(body) {
   const banner1Image = cleanImage(body.banner1Image);
   const banner2Image = cleanImage(body.banner2Image);
   if ([cardImage, banner1Image, banner2Image].includes(undefined)) return { error: 'Images must be valid http(s) URLs' };
-  if (body.isActive && !cardImage) return { error: 'Upload the category card image before making the collection live' };
   return {
     value: [name, cardImage, banner1Name, banner1Image, banner2Name, banner2Image, body.isActive ? 1 : 0],
   };
@@ -64,7 +63,7 @@ const PUBLIC_COLUMNS = 'id, name, slug, cardImage, banner1Name, banner1Image, ba
 router.get('/active', async (_req, res) => {
   try {
     const [rows] = await pool.query(
-      `SELECT ${PUBLIC_COLUMNS} FROM showcases WHERE isActive = 1 AND cardImage IS NOT NULL ORDER BY createdAt ASC`
+      `SELECT ${PUBLIC_COLUMNS} FROM showcases WHERE isActive = 1 ORDER BY createdAt ASC`
     );
     res.set('Cache-Control', 'public, max-age=60');
     res.json({ success: true, data: rows });
@@ -150,7 +149,7 @@ router.param('section', (req, res, next, value) => {
 router.get(PRODUCTS, ...admin, async (req, res) => {
   try {
     const [rows] = await pool.query(
-      `SELECT p.id, p.name, p.sku, p.price, p.images, p.isActive, c.name AS categoryName
+      `SELECT p.id, p.name, p.sku, p.price, p.comparePrice, p.images, p.isActive, c.name AS categoryName
        FROM showcase_products sp
        JOIN products p ON p.id = sp.productId AND p.deletedAt IS NULL
        LEFT JOIN categories c ON c.id = p.categoryId

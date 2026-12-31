@@ -161,7 +161,7 @@ router.delete('/:id', ...admin, async (req, res) => {
 router.get('/:id/products', ...admin, async (req, res) => {
   try {
     const [rows] = await pool.query(
-      `SELECT p.id, p.name, p.sku, p.price, p.images, p.isActive, p.stock, c.name AS categoryName, fp.addedAt
+      `SELECT p.id, p.name, p.sku, p.price, p.comparePrice, p.images, p.isActive, p.stock, c.name AS categoryName, fp.addedAt
        FROM festival_sale_products fp
        JOIN products p ON p.id = fp.productId AND p.deletedAt IS NULL
        LEFT JOIN categories c ON c.id = p.categoryId

@@ -81,6 +81,28 @@ async function ensureFestivalTables() {
     PRIMARY KEY (festivalId, productId),
     KEY festival_sale_products_product_idx (productId)
   ) ENGINE=InnoDB DEFAULT CHARSET=${charset} COLLATE=${collation}`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS showcases (
+    id VARCHAR(36) NOT NULL,
+    name VARCHAR(120) NOT NULL,
+    slug VARCHAR(140) NOT NULL,
+    cardImage TEXT NULL,
+    banner1Name VARCHAR(120) NOT NULL,
+    banner1Image TEXT NULL,
+    banner2Name VARCHAR(120) NOT NULL,
+    banner2Image TEXT NULL,
+    isActive TINYINT(1) NOT NULL DEFAULT 0,
+    createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    UNIQUE KEY showcases_slug_key (slug)
+  ) ENGINE=InnoDB DEFAULT CHARSET=${charset} COLLATE=${collation}`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS showcase_products (
+    showcaseId VARCHAR(36) NOT NULL,
+    section TINYINT NOT NULL,
+    productId VARCHAR(36) NOT NULL,
+    addedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (showcaseId, section, productId),
+    KEY showcase_products_product_idx (productId)
+  ) ENGINE=InnoDB DEFAULT CHARSET=${charset} COLLATE=${collation}`);
 }
 async function runMigrations() {
   const applied = [];

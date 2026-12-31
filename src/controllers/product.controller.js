@@ -107,7 +107,7 @@ async function fetchVariantsForProducts(productIds) {
 const getProducts = async (req, res) => {
   try {
     const { page = '1', limit = '12', category, fabric, occasion, minPrice, maxPrice,
-      sort = 'createdAt', order = 'desc', search, featured, includeInactive, festival } = req.query;
+      sort = 'createdAt', order = 'desc', search, featured, includeInactive, festival, showcase, section } = req.query;
 
     // Clamp paging input: limit=100000 or page=-5 must not reach the database as-is
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
@@ -133,6 +133,11 @@ const getProducts = async (req, res) => {
         )`);
         params.push(...catSlugs, ...catSlugs, ...catSlugs, ...catSlugs);
       }
+    }
+    if (showcase) {
+      // Sarees under one banner of a LIVE category showcase
+      conditions.push('p.id IN (SELECT sp.productId FROM showcase_products sp JOIN showcases s ON s.id = sp.showcaseId WHERE s.slug = ? AND s.isActive = 1 AND sp.section = ?)');
+      params.push(String(showcase), section === '2' ? 2 : 1);
     }
     if (festival) {
       // Only sarees the admin put in an ACTIVE festival sale; disabled sales return nothing

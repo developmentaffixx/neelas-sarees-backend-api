@@ -137,7 +137,7 @@ const getProducts = async (req, res) => {
     if (showcase) {
       // Sarees under one banner of a LIVE category showcase
       conditions.push('p.id IN (SELECT sp.productId FROM showcase_products sp JOIN showcases s ON s.id = sp.showcaseId WHERE s.slug = ? AND s.isActive = 1 AND sp.section = ?)');
-      params.push(String(showcase), section === '2' ? 2 : 1);
+      params.push(String(showcase), Number.isInteger(Number(section)) && Number(section) >= 1 ? Number(section) : 1);
     }
     if (festival) {
       // Only sarees the admin put in an ACTIVE festival sale; disabled sales return nothing

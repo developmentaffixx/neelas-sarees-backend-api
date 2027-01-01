@@ -86,9 +86,9 @@ async function ensureFestivalTables() {
     name VARCHAR(120) NOT NULL,
     slug VARCHAR(140) NOT NULL,
     cardImage TEXT NULL,
-    banner1Name VARCHAR(120) NOT NULL,
+    banner1Name VARCHAR(120) NULL,
     banner1Image TEXT NULL,
-    banner2Name VARCHAR(120) NOT NULL,
+    banner2Name VARCHAR(120) NULL,
     banner2Image TEXT NULL,
     isActive TINYINT(1) NOT NULL DEFAULT 0,
     createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -103,6 +103,31 @@ async function ensureFestivalTables() {
     PRIMARY KEY (showcaseId, section, productId),
     KEY showcase_products_product_idx (productId)
   ) ENGINE=InnoDB DEFAULT CHARSET=${charset} COLLATE=${collation}`);
+  // Banners of a showcase (up to 6). `section` is the number showcase_products points at.
+  await pool.query(`CREATE TABLE IF NOT EXISTS showcase_banners (
+    showcaseId VARCHAR(36) NOT NULL,
+    section TINYINT NOT NULL,
+    name VARCHAR(120) NOT NULL,
+    image TEXT NULL,
+    sortOrder INT NOT NULL DEFAULT 0,
+    PRIMARY KEY (showcaseId, section)
+  ) ENGINE=InnoDB DEFAULT CHARSET=${charset} COLLATE=${collation}`);
+  // The old fixed two-banner columns are no longer written; allow NULL so new collections can be saved
+  for (const col of ['banner1Name', 'banner2Name']) {
+    await pool.query(`ALTER TABLE showcases MODIFY \`${col}\` VARCHAR(120) NULL`);
+  }
+  // Copy legacy banners 1 and 2 once: only collections that have no banner rows at all.
+  // (A collection always keeps at least one banner once saved, so a removed banner is never restored.)
+  await pool.query(
+    `INSERT INTO showcase_banners (showcaseId, section, name, image, sortOrder)
+     SELECT s.id, 1, s.banner1Name, s.banner1Image, 0 FROM showcases s
+       WHERE s.banner1Name IS NOT NULL AND s.banner1Name <> ''
+         AND NOT EXISTS (SELECT 1 FROM showcase_banners b WHERE b.showcaseId = s.id)
+     UNION ALL
+     SELECT s.id, 2, s.banner2Name, s.banner2Image, 1 FROM showcases s
+       WHERE s.banner2Name IS NOT NULL AND s.banner2Name <> ''
+         AND NOT EXISTS (SELECT 1 FROM showcase_banners b WHERE b.showcaseId = s.id)`
+  );
 }
 async function runMigrations() {
   const applied = [];
